@@ -66,6 +66,23 @@ rule_list="$(jq -r 'join(", ")' <<<"$names")"
 echo "report=$work/blocked.json" >> "$outputs"
 echo "blocked-count=$blocked" >> "$outputs"
 
+# --- the record, for save-to ------------------------------------------------------------------
+# Only when save-to is set, and never able to change the verdict: if it can't be built, the save
+# step finds no record and says so.
+if [ -n "${FIREBREAK_SAVE_TO:-}" ]; then
+  ctx="$(jq -nc --arg scanned_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg target "$FIREBREAK_TARGET" \
+    --arg repository "${GITHUB_REPOSITORY:-}" --arg commit_sha "${GITHUB_SHA:-}" --arg ref "${GITHUB_REF:-}" \
+    --arg workflow "${GITHUB_WORKFLOW:-}" --arg run_id "${GITHUB_RUN_ID:-}" --arg run_attempt "${GITHUB_RUN_ATTEMPT:-}" \
+    '$ARGS.named | with_entries(.value |= (if . == "" then null else . end))
+     | .run_id |= (if . == null then null else tonumber end)
+     | .run_attempt |= (if . == null then null else tonumber end)')" \
+  && jq -c --slurpfile signals "$work/signals.json" --slurpfile rules "$root/rules.json" \
+       --argjson names "$names" --argjson ctx "$ctx" -L "$here" -f "$here/record.jq" "$work/grype.json" \
+       > "$work/record.ndjson" \
+  && echo "record=$work/record.ndjson" >> "$outputs" \
+  || echo "::warning title=Firebreak::could not build the scan's record for save-to"
+fi
+
 if [ "$blocked" -gt 0 ]; then
   {
     echo "### Firebreak: $blocked blocked finding(s) in \`$FIREBREAK_TARGET\`"

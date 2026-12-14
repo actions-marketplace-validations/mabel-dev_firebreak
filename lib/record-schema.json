@@ -1,0 +1,22 @@
+[
+  {"name": "scanned_at", "type": "TIMESTAMP"},
+  {"name": "target", "type": "VARCHAR"},
+  {"name": "verdict", "type": "VARCHAR"},
+  {"name": "rules", "type": "VARCHAR"},
+  {"name": "repository", "type": "VARCHAR"},
+  {"name": "commit_sha", "type": "VARCHAR"},
+  {"name": "ref", "type": "VARCHAR"},
+  {"name": "workflow", "type": "VARCHAR"},
+  {"name": "run_id", "type": "INT64"},
+  {"name": "run_attempt", "type": "INT64"},
+  {"name": "vulnerability_id", "type": "VARCHAR"},
+  {"name": "cve_id", "type": "VARCHAR"},
+  {"name": "package", "type": "VARCHAR"},
+  {"name": "version", "type": "VARCHAR"},
+  {"name": "package_type", "type": "VARCHAR"},
+  {"name": "location", "type": "VARCHAR"},
+  {"name": "severity", "type": "VARCHAR"},
+  {"name": "fixed_in", "type": "VARCHAR"},
+  {"name": "blocked", "type": "BOOLEAN"},
+  {"name": "blocked_by", "type": "VARCHAR"}
+]

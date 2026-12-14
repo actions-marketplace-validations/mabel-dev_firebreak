@@ -14,7 +14,7 @@ step only for the CVEs that CISA has confirmed are exploited in the wild: the
           target: dir:.
 ```
 
-No token, no account, no API key.
+No token, no account, no API key. (Saving scans to Opteryx is optional and needs an account; see [below](#saving-scans-to-opteryx).)
 
 ## How it works
 
@@ -114,6 +114,7 @@ jobs:
 | `target` | (required) | What to scan; see above. |
 | `rules` | `kev` | Which rules block, separated by commas. An unknown rule name fails the step. |
 | `signals-url` | Opteryx's public NVD table | The OData entity set the CVE records are read from, one row per CVE. |
+| `save-to` | (off) | Save each scan to an Opteryx dataset, as `WORKSPACE.COLLECTION.DATASET`; see [Saving scans](#saving-scans-to-opteryx). |
 
 ### Rules
 
@@ -143,6 +144,81 @@ status and whether NVD lists an exploit reference, which is where further rules 
 | --- | --- |
 | `blocked-count` | The number of blocked findings; `0` when the step passes. |
 | `report` | Path to a JSON array of the blocked findings, each with `cves`, `rules`, `id`, `package`, `version`, `type`, `fixed_in` and `location`. |
+| `saved` | With `save-to`: `true` if the scan's rows were committed, `false` if not. Empty without `save-to`. |
+
+## Saving scans to Opteryx
+
+Optional, and off unless you set `save-to`. Not in a release yet: use `@main` until the next one. With it, every scan becomes rows in an
+[Opteryx](https://opteryx.app) dataset: one row per finding, blocked or not, with the image or
+target, package, version, fixed-in versions, CVE, whether it was blocked and by which rule, and the
+repository, commit and run. Blocked scans are saved too. A scan with no findings writes one row
+with empty finding columns, so every scan leaves a record.
+
+```yaml
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write    # Firebreak signs in to Opteryx with the job's OIDC token
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t "my-app:${GITHUB_SHA}" .
+      - uses: mabel-dev/firebreak@main
+        with:
+          target: docker:my-app:${{ github.sha }}
+          save-to: acme.security.firebreak_scans
+```
+
+**No secret.** Firebreak exchanges the job's GitHub OIDC token for an Opteryx access token
+([credential-less authentication](https://docs.opteryx.app/docs/guides/oidc-authentication)).
+Set up once:
+
+1. Pick or create the Opteryx client that writes the rows, such as a service account.
+2. Grant it permission to create or write the dataset. The collection (`acme.security` above)
+   must already exist: an upload creates datasets, not collections.
+3. Register your repository against that client as a federated credential, with provider
+   `github`, the repository's numeric id (`gh api repos/OWNER/NAME --jq .id`) and, since it
+   grants write, `job_workflow_ref` pinned to the workflow file and branch.
+4. Give the job `permissions: id-token: write`.
+
+**The gate doesn't depend on it.** The save runs after the verdict, in its own step, and never
+changes it. If the save fails (no OIDC permission, no binding, no grant, the service down), the
+step still passes or fails exactly as it would have, a warning annotation and the job summary say
+why the rows weren't saved, and `saved` is `false`. To require the record, fail on it:
+
+```yaml
+      - uses: mabel-dev/firebreak@main
+        id: firebreak
+        with:
+          target: dir:.
+          save-to: acme.security.firebreak_scans
+      - if: ${{ !cancelled() && steps.firebreak.outputs.saved != 'true' }}
+        run: |
+          echo "::error::Firebreak's scan was not saved"
+          exit 1
+```
+
+The dataset is created on the first save and appended to after that. Its columns are declared in
+[`lib/record-schema.json`](lib/record-schema.json):
+
+| Column | Type | |
+| --- | --- | --- |
+| `scanned_at` | TIMESTAMP | when the scan ran (UTC) |
+| `target` | VARCHAR | what was scanned, as given in `target` |
+| `verdict` | VARCHAR | `blocked` or `pass`, for the whole scan |
+| `rules` | VARCHAR | the rules chosen, comma-separated |
+| `repository`, `commit_sha`, `ref`, `workflow` | VARCHAR | the run's GitHub context |
+| `run_id`, `run_attempt` | INT64 | the run's GitHub context |
+| `vulnerability_id` | VARCHAR | Grype's id; a GHSA and its CVE merge into one row, both listed |
+| `cve_id` | VARCHAR | the CVE |
+| `package`, `version`, `package_type`, `location` | VARCHAR | the affected package |
+| `severity` | VARCHAR | Grype's severity |
+| `fixed_in` | VARCHAR | the versions that fix it, comma-separated; empty when none is listed |
+| `blocked` | BOOLEAN | whether a chosen rule blocks it |
+| `blocked_by` | VARCHAR | which rules block it, comma-separated |
+
+The [design note](docs/save-to.md) covers the requests it makes and why.
 
 ## Runners
 
