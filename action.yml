@@ -26,6 +26,23 @@ inputs:
       default is Opteryx's public copy of NVD, which needs no token.
     required: false
     default: https://odata.opteryx.app/api/v4/public/security/nvd_vulnerabilities
+  save-to:
+    description: >-
+      Opt in to saving each scan to an Opteryx dataset, as WORKSPACE.COLLECTION.DATASET: one row
+      per finding, blocked or not. Off when empty (the default). Authenticates with the job's
+      GitHub OIDC token, so the job needs `permissions: id-token: write` and the repository must
+      be registered as a federated credential on an Opteryx client. A failed save never changes
+      the verdict; it is a warning, and the saved output is false.
+    required: false
+    default: ""
+  save-as:
+    description: >-
+      With save-to: the Opteryx client the scan is saved as. Optional, but set it when your
+      organization is bound as a whole: only that client's bindings are then considered, so a
+      binding someone else registered for your repository or organization can never take the
+      token, and the exchange is not refused when bindings on more than one client match.
+    required: false
+    default: ""
 
 outputs:
   blocked-count:
@@ -34,6 +51,11 @@ outputs:
   report:
     description: Path to a JSON array of the blocked findings (CVE, package, version, fixed-in, rule).
     value: ${{ steps.gate.outputs.report }}
+  saved:
+    description: >-
+      With save-to: true if the scan's rows were committed to the dataset, false if not (the job
+      summary says why). Empty when save-to is not set.
+    value: ${{ steps.save.outputs.saved }}
 
 runs:
   using: composite
@@ -54,5 +76,21 @@ runs:
         FIREBREAK_RULES: ${{ inputs.rules }}
         FIREBREAK_SIGNALS_URL: ${{ inputs.signals-url }}
         FIREBREAK_WORK: ${{ runner.temp }}/firebreak/run
+        FIREBREAK_SAVE_TO: ${{ inputs.save-to }}
         GRYPE: ${{ steps.grype.outputs.path }}
         GRYPE_CHECK_FOR_APP_UPDATE: "false"
+
+    # Runs whether the gate passed or blocked, so a blocked build is recorded too. Always exits 0:
+    # the verdict is the gate step's alone.
+    - name: Save to Opteryx
+      id: save
+      if: ${{ !cancelled() && inputs.save-to != '' }}
+      continue-on-error: true
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/lib/save.sh"
+      env:
+        FIREBREAK_SAVE_TO: ${{ inputs.save-to }}
+        FIREBREAK_SAVE_AS: ${{ inputs.save-as }}
+        FIREBREAK_TARGET: ${{ inputs.target }}
+        FIREBREAK_RECORD: ${{ steps.gate.outputs.record }}
+        FIREBREAK_GATE_OUTCOME: ${{ steps.gate.outcome }}
