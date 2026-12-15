@@ -20,6 +20,7 @@ jobs:
         with:
           persist-credentials: false
       - run: bash test/test.sh
+      - run: bash test/save.sh
 
   action:
     runs-on: ubuntu-24.04
@@ -65,6 +66,13 @@ jobs:
           target: dir:test/fixtures/patched
           rules: kev, no-such-rule
 
+      - name: A save that fails leaves a pass a pass
+        id: save-fails
+        uses: ./
+        with:
+          target: dir:test/fixtures/patched
+          save-to: firebreak.test.no_id_token
+
       - name: Build a small image
         run: printf 'FROM alpine:3.21\n' | docker build -t firebreak-test:latest -
 
@@ -83,6 +91,8 @@ jobs:
           PATCHED_COUNT: ${{ steps.patched.outputs.blocked-count }}
           UNKNOWN_RULE: ${{ steps.unknown-rule.outcome }}
           IMAGE: ${{ steps.image.outcome }}
+          SAVE_FAILS: ${{ steps.save-fails.outcome }}
+          SAVE_FAILS_SAVED: ${{ steps.save-fails.outputs.saved }}
         run: |
           set -u
           ok=1
@@ -94,4 +104,52 @@ jobs:
           expect patched-count "$PATCHED_COUNT" 0
           expect unknown-rule  "$UNKNOWN_RULE"  failure
           expect image         "$IMAGE"         success
+          expect save-fails    "$SAVE_FAILS"    success
+          expect save-fails-saved "$SAVE_FAILS_SAVED" false
+          [ "$ok" = 1 ]
+
+  # save-to against a real Opteryx dataset. Runs only where the repository variable
+  # FIREBREAK_TEST_SAVE_TO names one (WORKSPACE.COLLECTION.DATASET) and this repository is
+  # registered as a federated credential on an Opteryx client that may write it.
+  save:
+    if: ${{ vars.FIREBREAK_TEST_SAVE_TO != '' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: A blocked scan is saved, and still blocks
+        id: blocked
+        continue-on-error: true
+        uses: ./
+        with:
+          target: dir:test/fixtures/vulnerable
+          save-to: ${{ vars.FIREBREAK_TEST_SAVE_TO }}
+
+      - name: A passing scan is saved, and still passes
+        id: passed
+        uses: ./
+        with:
+          target: dir:test/fixtures/patched
+          save-to: ${{ vars.FIREBREAK_TEST_SAVE_TO }}
+
+      - name: Check the outcomes
+        env:
+          BLOCKED: ${{ steps.blocked.outcome }}
+          BLOCKED_SAVED: ${{ steps.blocked.outputs.saved }}
+          PASSED: ${{ steps.passed.outcome }}
+          PASSED_SAVED: ${{ steps.passed.outputs.saved }}
+        run: |
+          set -u
+          ok=1
+          expect() { if [ "$2" = "$3" ]; then echo "ok   $1: $2"; else echo "FAIL $1: got '$2', want '$3'"; ok=0; fi; }
+          expect blocked       "$BLOCKED"       failure
+          expect blocked-saved "$BLOCKED_SAVED" true
+          expect passed        "$PASSED"        success
+          expect passed-saved  "$PASSED_SAVED"  true
           [ "$ok" = 1 ]
