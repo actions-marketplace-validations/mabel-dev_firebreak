@@ -35,6 +35,14 @@ inputs:
       the verdict; it is a warning, and the saved output is false.
     required: false
     default: ""
+  save-as:
+    description: >-
+      With save-to: the Opteryx client the scan is saved as. Optional, but set it when your
+      organization is bound as a whole: only that client's bindings are then considered, so a
+      binding someone else registered for your repository or organization can never take the
+      token, and the exchange is not refused when bindings on more than one client match.
+    required: false
+    default: ""
 
 outputs:
   blocked-count:
@@ -82,6 +90,7 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/lib/save.sh"
       env:
         FIREBREAK_SAVE_TO: ${{ inputs.save-to }}
+        FIREBREAK_SAVE_AS: ${{ inputs.save-as }}
         FIREBREAK_TARGET: ${{ inputs.target }}
         FIREBREAK_RECORD: ${{ steps.gate.outputs.record }}
         FIREBREAK_GATE_OUTCOME: ${{ steps.gate.outcome }}

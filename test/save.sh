@@ -18,7 +18,7 @@ run() {
   python3 "$here/mock_opteryx.py" "$port" "$1" "$tmp/log" & mock=$!
   for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
   env -i PATH="$PATH" HOME="$HOME" \
-    FIREBREAK_SAVE_TO="${SAVE_TO:-acme.scans.firebreak}" FIREBREAK_RECORD="${2-$tmp/record.ndjson}" \
+    FIREBREAK_SAVE_TO="${SAVE_TO:-acme.scans.firebreak}" FIREBREAK_SAVE_AS="${SAVE_AS:-}" FIREBREAK_RECORD="${2-$tmp/record.ndjson}" \
     FIREBREAK_TARGET=dir:test FIREBREAK_GATE_OUTCOME="${OUTCOME:-success}" \
     FIREBREAK_UPLOAD_URL="http://127.0.0.1:$port" FIREBREAK_TOKEN_URL="http://127.0.0.1:$port/token" \
     ACTIONS_ID_TOKEN_REQUEST_URL="${OIDC_URL-http://127.0.0.1:$port/oidc?api-version=2.0}" \
@@ -52,6 +52,11 @@ jq -e 'select(.call == "data") | .lines == 5 and .file_name == "record.ndjson"' 
 jq -e 'select(.call == "commit") | (.idempotency_key | startswith("firebreak-")) and (.body.message | contains("actions/runs/42"))' "$tmp/log" > /dev/null
 grep -q "saved 5 row(s) to acme.scans.firebreak (snapshot snap-1)" "$tmp/summary"
 grep -q "::add-mask::opteryx-jwt" "$tmp/stdout"
+# No save-as: the exchange names no client. With it: the client is sent, and nothing else changes.
+jq -e 'select(.call == "token") | .client_id == null' "$tmp/log" > /dev/null
+SAVE_AS=acme_ci run none; expect_saved true "save-as"
+jq -e 'select(.call == "token") | .client_id == "acme_ci"' "$tmp/log" > /dev/null \
+  || { echo "save-as not sent:"; grep token "$tmp/log"; exit 1; }
 
 # The record's columns are exactly the declared ones, in every row.
 jq -e -s --slurpfile cols "$lib/record-schema.json" 'all(.[]; keys == ($cols[0] | map(.name) | sort))' "$tmp/record.ndjson" > /dev/null \

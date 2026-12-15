@@ -58,7 +58,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/token":
             form = parse_qs(raw.decode())
             log({"call": "token", "grant_type": form["grant_type"][0],
-                 "subject_token": form["subject_token"][0]})
+                 "subject_token": form["subject_token"][0],
+                 "client_id": form.get("client_id", [None])[0]})
             if FAIL == "token":
                 return self.reply(401, {"detail": "authentication failed"})
             return self.reply(200, {"access_token": "opteryx-jwt", "token_type": "bearer", "expires_in": 300})

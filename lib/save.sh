@@ -3,6 +3,7 @@
 #
 # Environment:
 #   FIREBREAK_SAVE_TO       WORKSPACE.COLLECTION.DATASET
+#   FIREBREAK_SAVE_AS       optional: the Opteryx client to save as (sent as client_id in the exchange)
 #   FIREBREAK_RECORD        the NDJSON record firebreak.sh wrote; empty if the scan never finished
 #   FIREBREAK_GATE_OUTCOME  the gate step's outcome (success or failure), for the messages
 #   FIREBREAK_UPLOAD_URL    the Upload API (default https://upload.opteryx.app)
@@ -64,7 +65,8 @@ curl -sS --fail-with-body --retry 2 -o "$work/token.json" -X POST "$token_url" \
   --data-urlencode 'grant_type=urn:ietf:params:oauth:grant-type:token-exchange' \
   --data-urlencode 'subject_token_type=urn:ietf:params:oauth:token-type:jwt' \
   --data-urlencode "subject_token=$subject" \
-  || not_saved "Opteryx refused this workflow's OIDC token ($(reason "$work/token.json")); register this repository as a federated credential on an Opteryx client, and check any job_workflow_ref, ref or environment it pins"
+  ${FIREBREAK_SAVE_AS:+--data-urlencode "client_id=$FIREBREAK_SAVE_AS"} \
+  || not_saved "Opteryx refused this workflow's OIDC token ($(reason "$work/token.json")); register this repository or its organization as a federated credential on an Opteryx client, check any job_workflow_ref, ref or environment it pins, and if more than one client is bound, set save-as to the one to use"
 access="$(jq -r '.access_token // empty' "$work/token.json")"
 [ -n "$access" ] || not_saved "the token exchange returned no access token"
 echo "::add-mask::$access"
