@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Firebreak save-to: write the scan's record (one row per finding) to an Opteryx dataset.
+# Firebreak save-to: write the scan's record (one row per finding) to an Opteryx dataset, and
+# branch-advice's configuration checks (one row per check) to the dataset beside it, COLLECTION.github_configuration.
 #
 # Environment:
 #   FIREBREAK_SAVE_TO       WORKSPACE.COLLECTION.DATASET
 #   FIREBREAK_SAVE_AS       optional: the Opteryx client to save as (sent as client_id in the exchange)
 #   FIREBREAK_RECORD        the NDJSON record firebreak.sh wrote; empty if the scan never finished
+#   FIREBREAK_CHECKS_RECORD optional: the configuration checks advice.sh wrote, saved to COLLECTION.github_configuration
 #   FIREBREAK_GATE_OUTCOME  the gate step's outcome (success or failure), for the messages
 #   FIREBREAK_UPLOAD_URL    the Upload API (default https://upload.opteryx.app)
 #   FIREBREAK_TOKEN_URL     the token endpoint (default https://authenticate.opteryx.app/token)
@@ -49,7 +51,6 @@ IFS=. read -r workspace collection dataset extra <<<"$dest"
 record="${FIREBREAK_RECORD:-}"
 [ -n "$record" ] && [ -s "$record" ] || not_saved "the scan did not finish, so there is no record to save"
 work="$(dirname "$record")"
-rows="$(wc -l < "$record" | tr -d ' ')"
 
 # --- who: GitHub's OIDC token, exchanged for an Opteryx access token ------------------------
 [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] \
@@ -71,40 +72,66 @@ access="$(jq -r '.access_token // empty' "$work/token.json")"
 [ -n "$access" ] || not_saved "the token exchange returned no access token"
 echo "::add-mask::$access"
 
-# --- the contract: declared columns, appended (the dataset is created if it doesn't exist) ----
-jq -n --arg w "$workspace" --arg c "$collection" --arg d "$dataset" --slurpfile cols "$here/record-schema.json" \
-  '{target: {workspace: $w, collection: $c, dataset: $d},
-    schema: {mode: "declared", columns: $cols[0]}, on_conflict: "append"}' > "$work/contract.json"
-head -c 1048576 "$record" > "$work/sample.ndjson"
-curl -sS --fail-with-body -o "$work/negotiated.json" -X POST "$upload/v2/contracts" \
-  -H "Authorization: Bearer $access" \
-  -F "contract=@$work/contract.json;type=application/json" \
-  -F "sample=@$work/sample.ndjson;filename=record.ndjson;type=application/octet-stream" \
-  || not_saved "the Upload API refused the contract: $(reason "$work/negotiated.json")"
-contract_id="$(jq -r '.contract_id // empty' "$work/negotiated.json")"
-[ -n "$contract_id" ] || not_saved "the Upload API returned no contract"
-blocking="$(jq -r '[.issues[]? | select(.severity == "blocking") | "\(.column // "-"): \(.detail // .code)"] | join("; ")' "$work/negotiated.json")"
-[ -z "$blocking" ] || not_saved "the Upload API would not take these columns: $blocking"
-state="$(jq -r '.state' "$work/negotiated.json")"
-[ "$state" = accepted ] || not_saved "the contract is $state, not accepted"
+# --- one upload: declared columns, appended (the dataset is created if it doesn't exist) -------
+# upload DEST SCHEMA RECORD: on failure, abandons the contract, sets $why and returns 1.
+upload() {
+  local to="$1" schema="$2" file="$3" w c d
+  IFS=. read -r w c d <<<"$to"
+  why=""
+  abandon() {
+    [ -z "$contract_id" ] || curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $access" "$upload/v2/contracts/$contract_id" || true
+    contract_id=""; why="$1"; return 1
+  }
+  jq -n --arg w "$w" --arg c "$c" --arg d "$d" --slurpfile cols "$schema" \
+    '{target: {workspace: $w, collection: $c, dataset: $d},
+      schema: {mode: "declared", columns: $cols[0]}, on_conflict: "append"}' > "$work/contract.json"
+  head -c 1048576 "$file" > "$work/sample.ndjson"
+  curl -sS --fail-with-body -o "$work/negotiated.json" -X POST "$upload/v2/contracts" \
+    -H "Authorization: Bearer $access" \
+    -F "contract=@$work/contract.json;type=application/json" \
+    -F "sample=@$work/sample.ndjson;filename=record.ndjson;type=application/octet-stream" \
+    || { abandon "the Upload API refused the contract: $(reason "$work/negotiated.json")"; return 1; }
+  contract_id="$(jq -r '.contract_id // empty' "$work/negotiated.json")"
+  [ -n "$contract_id" ] || { abandon "the Upload API returned no contract"; return 1; }
+  local blocking state written snapshot key message
+  blocking="$(jq -r '[.issues[]? | select(.severity == "blocking") | "\(.column // "-"): \(.detail // .code)"] | join("; ")' "$work/negotiated.json")"
+  [ -z "$blocking" ] || { abandon "the Upload API would not take these columns: $blocking"; return 1; }
+  state="$(jq -r '.state' "$work/negotiated.json")"
+  [ "$state" = accepted ] || { abandon "the contract is $state, not accepted"; return 1; }
 
-# --- the rows, then one commit ---------------------------------------------------------------
-curl -sS --fail-with-body -o "$work/written.json" -X POST "$upload/v2/contracts/$contract_id/data" \
-  -H "Authorization: Bearer $access" -H "x-file-name: record.ndjson" \
-  -H "Content-Type: application/octet-stream" --data-binary "@$record" \
-  || not_saved "the Upload API refused the rows: $(reason "$work/written.json")"
+  curl -sS --fail-with-body -o "$work/written.json" -X POST "$upload/v2/contracts/$contract_id/data" \
+    -H "Authorization: Bearer $access" -H "x-file-name: record.ndjson" \
+    -H "Content-Type: application/octet-stream" --data-binary "@$file" \
+    || { abandon "the Upload API refused the rows: $(reason "$work/written.json")"; return 1; }
 
-key="firebreak-$(printf '%s\n' "${GITHUB_REPOSITORY:-}" "${GITHUB_RUN_ID:-}" "${GITHUB_RUN_ATTEMPT:-}" \
-  "${GITHUB_JOB:-}" "${GITHUB_ACTION:-}" "$FIREBREAK_TARGET" "$dest" "$contract_id" | shasum -a 256 | cut -c1-32)"
-message="Firebreak: ${FIREBREAK_TARGET:-} at ${GITHUB_SHA:-unknown commit}${GITHUB_RUN_ID:+, ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/$GITHUB_RUN_ID}"
-curl -sS --fail-with-body --retry 2 -o "$work/committed.json" -X POST "$upload/v2/contracts/$contract_id/commit" \
-  -H "Authorization: Bearer $access" -H "Idempotency-Key: $key" -H "Content-Type: application/json" \
-  -d "$(jq -nc --arg m "$message" '{message: $m}')" \
-  || not_saved "the Upload API would not commit the rows: $(reason "$work/committed.json")"
-written="$(jq -r '.rows_written // empty' "$work/committed.json")"
-snapshot="$(jq -r '.snapshot // empty | if type == "object" then (.id // .snapshot_id // tostring) else tostring end' "$work/committed.json")"
-contract_id=""
-[ "$written" = "$rows" ] || not_saved "the commit reports ${written:-no} rows written, not $rows"
+  key="firebreak-$(printf '%s\n' "${GITHUB_REPOSITORY:-}" "${GITHUB_RUN_ID:-}" "${GITHUB_RUN_ATTEMPT:-}" \
+    "${GITHUB_JOB:-}" "${GITHUB_ACTION:-}" "$FIREBREAK_TARGET" "$to" "$contract_id" | shasum -a 256 | cut -c1-32)"
+  message="Firebreak: ${FIREBREAK_TARGET:-} at ${GITHUB_SHA:-unknown commit}${GITHUB_RUN_ID:+, ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/$GITHUB_RUN_ID}"
+  curl -sS --fail-with-body --retry 2 -o "$work/committed.json" -X POST "$upload/v2/contracts/$contract_id/commit" \
+    -H "Authorization: Bearer $access" -H "Idempotency-Key: $key" -H "Content-Type: application/json" \
+    -d "$(jq -nc --arg m "$message" '{message: $m}')" \
+    || { abandon "the Upload API would not commit the rows: $(reason "$work/committed.json")"; return 1; }
+  written="$(jq -r '.rows_written // empty' "$work/committed.json")"
+  snapshot="$(jq -r '.snapshot // empty | if type == "object" then (.id // .snapshot_id // tostring) else tostring end' "$work/committed.json")"
+  contract_id=""
+  [ "$written" = "$(wc -l < "$file" | tr -d ' ')" ] \
+    || { why="the commit reports ${written:-no} rows written, not $(wc -l < "$file" | tr -d ' ')"; return 1; }
+  echo "Firebreak: saved $(wc -l < "$file" | tr -d ' ') row(s) to $to${snapshot:+ (snapshot $snapshot)}" | tee -a "$summary"
+}
 
-echo "Firebreak: saved $rows row(s) to $dest${snapshot:+ (snapshot $snapshot)}" | tee -a "$summary"
+# --- the scan's rows ---------------------------------------------------------------------------
+upload "$dest" "$here/record-schema.json" "$record" || not_saved "$why"
 echo "saved=true" >> "$outputs"
+
+# --- the configuration checks' rows, beside the scans: COLLECTION.github_configuration ---------
+# Only when branch-advice made them, once per job. A failure here is a warning; saved stays about the scan.
+checks="${FIREBREAK_CHECKS_RECORD:-}"
+if [ -n "$checks" ] && [ -s "$checks" ]; then
+  checks_dest="$workspace.$collection.github_configuration"
+  if [ "$dataset" = github_configuration ]; then
+    echo "::warning title=Firebreak: checks not saved::Configuration checks not saved: save-to names $checks_dest itself, which is where they go. Save the scans to another dataset."
+  elif ! upload "$checks_dest" "$here/github-configuration-schema.json" "$checks"; then
+    echo "::warning title=Firebreak: checks not saved::Configuration checks not saved to $checks_dest: $why."
+    { echo; echo "**Configuration checks not saved to \`$checks_dest\`:** $why."; } >> "$summary"
+  fi
+fi

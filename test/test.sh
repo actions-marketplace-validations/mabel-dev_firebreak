@@ -52,4 +52,34 @@ CVE-2099-0001 unknown 0.1 [] CISA KEV,CISA KEV (network; no user interaction)"
 check "match empty" "$(echo '{"matches": []}' | jq -c --slurpfile signals "$fx/signals.json" \
   --slurpfile rules "$rules" --argjson names '["kev"]' -L "$lib" -f "$lib/match.jq")" ""
 
+# advice.jq: one row per configuration check, passed or not. adv INPUT prints check_id=passed.
+adv() { jq -c -L "$lib" -f "$lib/advice.jq" <<<"$1" | jq -r '.[] | "\(.check_id)=\(.passed)"' | paste -sd' ' -; }
+base='{"branch":"main","event":"pull_request","job":{"name":"firebreak","guessed":false}'
+check "advice unreadable" "$(adv "$base"',"branch_info":null,"rules":null,"protection":null}')" \
+  "branch_protected=null pull_request_required=null firebreak_check_required=null"
+check "advice unprotected" "$(adv "$base"',"branch_info":{"protected":false},"rules":[],"protection":null}')" \
+  "branch_protected=false pull_request_required=false firebreak_check_required=false"
+check "advice ruleset ok" "$(adv "$base"',"branch_info":{"protected":false},"rules":[{"type":"pull_request"},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"firebreak"}]}}],"protection":null}')" \
+  "branch_protected=true pull_request_required=true firebreak_check_required=true"
+check "advice ruleset bare" "$(adv "$base"',"branch_info":{"protected":false},"rules":[{"type":"deletion"}],"protection":null}')" \
+  "branch_protected=true pull_request_required=false firebreak_check_required=false"
+# Classic protection, seen without admin: the check is read from the branch, the PR setting can't be.
+check "advice classic unreadable" "$(adv "$base"',"branch_info":{"protected":true,"protection":{"required_status_checks":{"contexts":["firebreak"],"checks":[]}}},"rules":[],"protection":null}')" \
+  "branch_protected=true pull_request_required=null firebreak_check_required=true"
+# Classic protection, read with admin.
+check "advice classic admin, no PR" "$(adv "$base"',"branch_info":{"protected":true},"rules":[],"protection":{"required_status_checks":{"contexts":[],"checks":[{"context":"firebreak"}]}}}')" \
+  "branch_protected=true pull_request_required=false firebreak_check_required=true"
+check "advice classic admin, PR" "$(adv "$base"',"branch_info":{"protected":true},"rules":[],"protection":{"required_pull_request_reviews":{},"required_status_checks":{"contexts":["firebreak"]}}}')" \
+  "branch_protected=true pull_request_required=true firebreak_check_required=true"
+# The required-check row is for pull request runs only.
+check "advice push" "$(adv '{"branch":"main","event":"push","job":{"name":"x","guessed":false},"branch_info":{"protected":true},"rules":[{"type":"pull_request"}],"protection":null}')" \
+  "branch_protected=true pull_request_required=true"
+# A passed check carries no fix; a failed one does; a guessed job name says so.
+out="$(jq -c -L "$lib" -f "$lib/advice.jq" <<<'{"branch":"main","event":"pull_request","job":{"name":"x","guessed":true},"branch_info":{"protected":true},"rules":[{"type":"pull_request"}],"protection":null}')"
+jq -e 'all(.[]; (.passed == true) == (.fix == null))' <<<"$out" > /dev/null || { echo "advice fix: $out"; exit 1; }
+jq -e '.[] | select(.check_id == "firebreak_check_required") | (.fix | contains("job'"'"'s id")) and (.evidence | contains("(its job id)"))' <<<"$out" > /dev/null \
+  || { echo "advice guessed: $out"; exit 1; }
+# Every row has exactly github-configuration-schema.json's check columns.
+jq -e --slurpfile cols "$lib/github-configuration-schema.json" 'all(.[]; (keys | sort) == ["check_id","check_name","evidence","fix","passed","severity"])' <<<"$out" > /dev/null
+
 echo "firebreak rules: ok"
