@@ -43,6 +43,23 @@ inputs:
       token, and the exchange is not refused when bindings on more than one client match.
     required: false
     default: ""
+  branch-advice:
+    description: >-
+      Check the branch that pull requests merge into (a pull request's base, else the default
+      branch) and add configuration advice to the job summary: whether it requires a pull request,
+      and whether Firebreak's check must pass before merging. Advice is a notice, never a failure,
+      and is given once per job. With save-to, the checks are also saved, one row per check, to
+      the dataset github_configuration in the same collection as the scans, for Optyk's
+      recommendations. Set to false to turn it off.
+    required: false
+    default: "true"
+  github-token:
+    description: >-
+      The token branch-advice reads the repository's settings with. The job's own token is enough,
+      except for classic branch protection's pull request setting, which needs a token with
+      Administration: read. With `actions: read`, Firebreak finds its job's exact check name.
+    required: false
+    default: ${{ github.token }}
 
 outputs:
   blocked-count:
@@ -80,6 +97,18 @@ runs:
         GRYPE: ${{ steps.grype.outputs.path }}
         GRYPE_CHECK_FOR_APP_UPDATE: "false"
 
+    # Advice on the repository's settings, whether the gate passed or blocked. Always exits 0.
+    - name: Configuration advice
+      id: advice
+      if: ${{ !cancelled() && inputs.branch-advice == 'true' }}
+      continue-on-error: true
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/lib/advice.sh"
+      env:
+        FIREBREAK_TOKEN: ${{ inputs.github-token }}
+        FIREBREAK_WORK: ${{ runner.temp }}/firebreak
+        FIREBREAK_SAVE_TO: ${{ inputs.save-to }}
+
     # Runs whether the gate passed or blocked, so a blocked build is recorded too. Always exits 0:
     # the verdict is the gate step's alone.
     - name: Save to Opteryx
@@ -93,4 +122,5 @@ runs:
         FIREBREAK_SAVE_AS: ${{ inputs.save-as }}
         FIREBREAK_TARGET: ${{ inputs.target }}
         FIREBREAK_RECORD: ${{ steps.gate.outputs.record }}
+        FIREBREAK_CHECKS_RECORD: ${{ steps.advice.outputs.record }}
         FIREBREAK_GATE_OUTCOME: ${{ steps.gate.outcome }}

@@ -1,0 +1,16 @@
+[
+  {"name": "checked_at", "type": "TIMESTAMP"},
+  {"name": "repository", "type": "VARCHAR"},
+  {"name": "branch", "type": "VARCHAR"},
+  {"name": "commit_sha", "type": "VARCHAR"},
+  {"name": "ref", "type": "VARCHAR"},
+  {"name": "workflow", "type": "VARCHAR"},
+  {"name": "run_id", "type": "INT64"},
+  {"name": "run_attempt", "type": "INT64"},
+  {"name": "check_id", "type": "VARCHAR"},
+  {"name": "check_name", "type": "VARCHAR"},
+  {"name": "severity", "type": "VARCHAR"},
+  {"name": "passed", "type": "BOOLEAN"},
+  {"name": "evidence", "type": "VARCHAR"},
+  {"name": "fix", "type": "VARCHAR"}
+]
