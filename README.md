@@ -115,6 +115,8 @@ jobs:
 | `rules` | `kev` | Which rules block, separated by commas. An unknown rule name fails the step. |
 | `signals-url` | Opteryx's public NVD table | The OData entity set the CVE records are read from, one row per CVE. |
 | `save-to` | (off) | Save each scan to an Opteryx dataset, as `WORKSPACE.COLLECTION.DATASET`; see [Saving scans](#saving-scans-to-opteryx). |
+| `branch-advice` | `true` | Add [configuration advice](#configuration-advice) on the branch pull requests merge into. `false` turns it off. |
+| `github-token` | the job's token | The token `branch-advice` reads the repository's settings with. |
 
 ### Rules
 
@@ -182,6 +184,19 @@ Set up once:
    grants write, `job_workflow_ref` pinned to the workflow file and branch.
 4. Give the job `permissions: id-token: write`.
 
+**With an Optyk workspace**, steps 1 and 2 are done for you. The workspace has a CI account,
+`<workspace>_ci`, that already may write `<workspace>.ci.firebreak` and
+`<workspace>.ci.github_configuration`. Register your repository on that account (step 3), and use:
+
+```yaml
+        with:
+          save-to: <workspace>.ci.firebreak
+          save-as: <workspace>_ci
+```
+
+The scans then appear in Optyk, and the [configuration checks](#configuration-advice) appear among
+its recommendations.
+
 **The gate doesn't depend on it.** The save runs after the verdict, in its own step, and never
 changes it. If the save fails (no OIDC permission, no binding, no grant, the service down), the
 step still passes or fails exactly as it would have, a warning annotation and the job summary say
@@ -219,6 +234,50 @@ The dataset is created on the first save and appended to after that. Its columns
 | `blocked_by` | VARCHAR | which rules block it, comma-separated |
 
 The [design note](docs/save-to.md) covers the requests it makes and why.
+
+## Configuration advice
+
+A gate only holds if its verdict has to be respected. So Firebreak also checks the branch that pull requests
+merge into (the pull request's base, or else the default branch), and adds advice to the job
+summary, with a notice annotation for each item, when:
+
+- the branch has no branch protection and no rulesets, so anyone with write access can push
+  straight to it;
+- the branch does not require a pull request before merging;
+- on a pull request run, Firebreak's job is not a required status check, so the pull request can
+  be merged while Firebreak is failing.
+
+With [`save-to`](#saving-scans-to-opteryx), the checks are also saved, one row per check, passed or not, to the dataset
+`github_configuration` in the same collection as the scans (`acme.security.github_configuration` for
+`save-to: acme.security.firebreak_scans`). That's where Optyk reads its recommendations from. The rows have the shape
+of Optyk's own configuration checks:
+
+| Column | Type | |
+| --- | --- | --- |
+| `checked_at` | TIMESTAMP | when the check ran (UTC) |
+| `repository`, `branch` | VARCHAR | what was checked |
+| `commit_sha`, `ref`, `workflow` | VARCHAR | the run's GitHub context |
+| `run_id`, `run_attempt` | INT64 | the run's GitHub context |
+| `check_id` | VARCHAR | `branch_protected`, `pull_request_required` or `firebreak_check_required` (pull request runs only) |
+| `check_name` | VARCHAR | what the check asks, in words |
+| `severity` | VARCHAR | `high` or `medium` |
+| `passed` | BOOLEAN | null when it couldn't be checked |
+| `evidence` | VARCHAR | what Firebreak saw |
+| `fix` | VARCHAR | the advice; null when the check passed |
+
+If the checks can't be saved, that's a warning. The `saved` output still reports only the scan.
+
+This is advice only: it never fails the step or changes the verdict. It runs once per job, however
+many times the job uses Firebreak. If the settings can't be read, the summary says so and nothing
+else happens. Turn it off with `branch-advice: false`.
+
+The job's own token is enough for nearly all of it. Rulesets and the required checks of classic
+branch protection are visible to any token that can read the repository. Two things need more:
+
+| To see | The job needs |
+| --- | --- |
+| whether classic branch protection requires a pull request | a token with Administration: read, as `github-token` (the job's own token can never have it; rulesets don't need it) |
+| the job's exact check name, as GitHub shows it | `permissions: actions: read`. Without it, Firebreak uses the job's id, which is the check name only when the job sets no `name:` and has no matrix, and the advice says so. |
 
 ## Runners
 

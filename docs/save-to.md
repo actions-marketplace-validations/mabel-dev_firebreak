@@ -124,3 +124,12 @@ until commit, so there's nothing to clean up.
 - CI `save` job: a real round trip, blocked and passing scans, both `saved=true`. It runs only
   where the repository variable `FIREBREAK_TEST_SAVE_TO` names a dataset and the repository is
   registered as a federated credential.
+
+## Configuration checks
+
+With `branch-advice` on (the default), the save step makes a second upload with the same token:
+branch-advice's checks, one row per check, to `github_configuration` in the same collection as the scans. Its columns are
+declared in `lib/checks-schema.json`, and they match Optyk's `config_checks` view (`check_id`,
+`check_name`, `severity`, `passed`, `evidence`), plus `fix` and the repository and branch the checks
+were run on. It's given once per job, because the checks are about the repository, not the target.
+The checks are saved only after the scan saves. If they fail, that's a warning, and `saved` is still `true`.

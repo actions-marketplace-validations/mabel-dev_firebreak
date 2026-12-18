@@ -1,8 +1,8 @@
 """A stand-in for GitHub's OIDC endpoint, Opteryx's token exchange and the Upload API, for
 test/save.sh. It speaks only as much of each as lib/save.sh uses, checks what save.sh sends,
 and logs every request to $MOCK_LOG as one JSON line. Usage: mock_opteryx.py PORT FAIL, where
-FAIL names the request to refuse (oidc, token, negotiate, blocking, data, commit, short) or is
-"none"."""
+FAIL names the request to refuse (oidc, token, negotiate, blocking, data, commit, short), or is
+"checks" (refuse only the github_configuration dataset) or "none"."""
 
 import email.parser
 import email.policy
@@ -73,6 +73,8 @@ class Handler(BaseHTTPRequestHandler):
             sample = parts["sample"]
             log({"call": "negotiate", "contract": contract,
                  "sample_name": sample.get_filename(), "sample_lines": len(sample.get_payload(decode=True).splitlines())})
+            if FAIL == "checks" and contract["target"]["dataset"] == "github_configuration":
+                return self.reply(403, {"error": {"code": "not_authorized", "message": "you may not create acme.scans.github_configuration"}})
             if FAIL == "negotiate":
                 return self.reply(403, {"error": {"code": "not_authorized", "message": "you may not create acme.scans.firebreak"}})
             issues = [{"code": "column_undeclared", "column": "extra", "detail": "'extra' is not declared by the target",

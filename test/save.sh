@@ -19,7 +19,7 @@ run() {
   for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
   env -i PATH="$PATH" HOME="$HOME" \
     FIREBREAK_SAVE_TO="${SAVE_TO:-acme.scans.firebreak}" FIREBREAK_SAVE_AS="${SAVE_AS:-}" FIREBREAK_RECORD="${2-$tmp/record.ndjson}" \
-    FIREBREAK_TARGET=dir:test FIREBREAK_GATE_OUTCOME="${OUTCOME:-success}" \
+    FIREBREAK_CHECKS_RECORD="${CHECKS:-}" FIREBREAK_TARGET=dir:test FIREBREAK_GATE_OUTCOME="${OUTCOME:-success}" \
     FIREBREAK_UPLOAD_URL="http://127.0.0.1:$port" FIREBREAK_TOKEN_URL="http://127.0.0.1:$port/token" \
     ACTIONS_ID_TOKEN_REQUEST_URL="${OIDC_URL-http://127.0.0.1:$port/oidc?api-version=2.0}" \
     ACTIONS_ID_TOKEN_REQUEST_TOKEN=request-token \
@@ -57,6 +57,26 @@ jq -e 'select(.call == "token") | .client_id == null' "$tmp/log" > /dev/null
 SAVE_AS=acme_ci run none; expect_saved true "save-as"
 jq -e 'select(.call == "token") | .client_id == "acme_ci"' "$tmp/log" > /dev/null \
   || { echo "save-as not sent:"; grep token "$tmp/log"; exit 1; }
+
+# With branch-advice's checks: a second upload, to COLLECTION.github_configuration with github-configuration-schema.json's columns.
+printf '%s\n' '{"checked_at":"2026-12-14T10:00:00Z","repository":"o/r","branch":"main","commit_sha":"abc","ref":null,"workflow":null,"run_id":42,"run_attempt":1,"check_id":"branch_protected","check_name":"x","severity":"high","passed":false,"evidence":"e","fix":"f"}' > "$tmp/checks.ndjson"
+CHECKS="$tmp/checks.ndjson" run none; expect_saved true "checks"
+[ "$(calls)" = "oidc,token,negotiate,data,commit,negotiate,data,commit" ] || { echo "checks calls: $(calls)"; exit 1; }
+jq -s -e --slurpfile cols "$lib/github-configuration-schema.json" '[.[] | select(.call == "negotiate")][1]
+  | .contract.target == {workspace: "acme", collection: "scans", dataset: "github_configuration"}
+    and .contract.schema.columns == $cols[0] and .sample_lines == 1' "$tmp/log" > /dev/null \
+  || { echo "checks negotiate:"; grep negotiate "$tmp/log"; exit 1; }
+grep -q "saved 1 row(s) to acme.scans.github_configuration" "$tmp/summary" || { echo "checks summary"; cat "$tmp/summary"; exit 1; }
+# The checks' save failing is a warning only: the scan is saved, and saved=true.
+CHECKS="$tmp/checks.ndjson" run checks; expect_saved true "checks refused"
+grep -q "::warning title=Firebreak: checks not saved::Configuration checks not saved to acme.scans.github_configuration: the Upload API refused the contract" "$tmp/stdout" \
+  || { echo "checks refused: no warning"; cat "$tmp/stdout"; exit 1; }
+[ "$(calls)" = "oidc,token,negotiate,data,commit,negotiate" ] || { echo "checks refused calls: $(calls)"; exit 1; }
+# save-to naming github_configuration itself: the scan is saved there, the checks are not.
+SAVE_TO=acme.scans.github_configuration CHECKS="$tmp/checks.ndjson" run none; expect_saved true "checks collide"
+[ "$(calls)" = "oidc,token,negotiate,data,commit" ] || { echo "checks collide calls: $(calls)"; exit 1; }
+grep -q "::warning title=Firebreak: checks not saved::.*save-to names acme.scans.github_configuration itself" "$tmp/stdout" \
+  || { echo "checks collide: no warning"; cat "$tmp/stdout"; exit 1; }
 
 # The record's columns are exactly the declared ones, in every row.
 jq -e -s --slurpfile cols "$lib/record-schema.json" 'all(.[]; keys == ($cols[0] | map(.name) | sort))' "$tmp/record.ndjson" > /dev/null \
